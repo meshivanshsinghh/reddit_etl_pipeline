@@ -36,6 +36,7 @@ class RedditJSONProducer:
         self.subreddits = self._load_subreddits()
         self.post_count = 0
         self.error_count = 0
+        self.seen_posts = set()
         self.user_agent = os.getenv('REDDIT_USER_AGENT', 'RedditEnergyPipeline/1.0')
         
     def _initialize_kafka_producer(self) -> KafkaProducer:
@@ -171,6 +172,21 @@ class RedditJSONProducer:
                 return False
         return True
     
+    def _new_posts(self, posts: List[Dict]) -> List[Dict]:
+        """
+        Drop posts that were already sent in an earlier fetch cycle.
+
+        The /new listing overlaps between cycles, so without this the same
+        post is produced to Kafka every 5 minutes until it falls off the page.
+        """
+        fresh = []
+        for post in posts:
+            key = (post['subreddit'], post['title'])
+            if key not in self.seen_posts:
+                self.seen_posts.add(key)
+                fresh.append(post)
+        return fresh
+
     def send_to_kafka(self, post: Dict, topic: str) -> bool:
         """
         Send post to Kafka topic with error handling
@@ -227,8 +243,8 @@ class RedditJSONProducer:
                         # Fetch posts from Reddit
                         posts = self.fetch_reddit_json(subreddit_name, limit=50)
                         
-                        # Send to Kafka
-                        for post in posts:
+                        # Send to Kafka, skipping posts sent in an earlier cycle
+                        for post in self._new_posts(posts):
                             if self.send_to_kafka(post, topic):
                                 self.post_count += 1
                         
